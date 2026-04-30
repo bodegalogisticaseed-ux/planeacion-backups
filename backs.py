@@ -5,6 +5,7 @@ from streamlit_folium import st_folium
 from sklearn.cluster import KMeans
 import math
 from io import BytesIO
+from datetime import datetime
 
 # =====================
 # Configuración
@@ -22,6 +23,16 @@ if file:
         df = pd.read_excel(file)
     else:
         df = pd.read_csv(file)
+
+    # =====================
+    # Validación básica
+    # =====================
+    columnas_necesarias = ["Proyecto", "Formato", "Zona", "latitud", "longitud", "TIENDA"]
+    faltantes = [col for col in columnas_necesarias if col not in df.columns]
+
+    if faltantes:
+        st.error(f"Faltan columnas obligatorias: {faltantes}")
+        st.stop()
 
     # =====================
     # Filtros
@@ -51,23 +62,13 @@ if file:
     # =====================
     st.sidebar.header("Criterios de Backup")
 
-    tiendas_por_backup = st.sidebar.slider(
-        "Tiendas por backup",
-        4, 15, 8
-    )
+    tiendas_por_backup = st.sidebar.slider("Tiendas por backup", 4, 15, 8)
+    radio_km = st.sidebar.slider("Radio cobertura (km)", 1, 30, 10)
 
-    radio_km = st.sidebar.slider(
-        "Radio cobertura (km)",
-        1, 30, 10
-    )
-
-    usar_formato = st.sidebar.checkbox(
-        "Calcular back ups por formato",
-        value=True
-    )
+    usar_formato = st.sidebar.checkbox("Calcular por formato", value=True)
 
     # =====================
-    # Filtro aplicado
+    # Filtrado
     # =====================
     df_f = df[
         (df["Proyecto"].isin(proyecto)) &
@@ -76,33 +77,25 @@ if file:
     ].copy()
 
     # =====================
-    # TABLA PROYECTOS
+    # Fecha de corte (HISTÓRICO)
     # =====================
-    st.subheader("📊 Tiendas por proyecto")
-
-    tabla_proyectos = (
-        df_f.groupby("Proyecto")
-        .size()
-        .reset_index(name="Tiendas")
-        .sort_values("Tiendas", ascending=False)
-    )
-
-    st.dataframe(tabla_proyectos, use_container_width=True)
+    fecha_corte = datetime.today().date()
+    df_f["Fecha_Corte"] = fecha_corte
 
     # =====================
-    # AGRUPACIÓN
+    # Agrupación CORREGIDA
     # =====================
     if usar_formato:
-        agrupacion = ["Zona", "Formato"]
+        agrupacion = ["Proyecto", "Zona", "Formato"]
     else:
-        agrupacion = ["Zona"]
+        agrupacion = ["Proyecto", "Zona"]
 
     grupos = df_f.groupby(agrupacion)
 
     # =====================
     # TABLA RESUMEN
     # =====================
-    st.subheader("📍 Backups sugeridos")
+    st.subheader("📊 Resumen")
 
     resumen = []
 
@@ -110,13 +103,14 @@ if file:
         total = len(data)
         backups = math.ceil(total / tiendas_por_backup)
 
-        if isinstance(nombre, tuple):
-            zona_nombre, formato_nombre = nombre
+        if usar_formato:
+            proyecto_nombre, zona_nombre, formato_nombre = nombre
         else:
-            zona_nombre = nombre
+            proyecto_nombre, zona_nombre = nombre
             formato_nombre = "Todos"
 
         resumen.append({
+            "Proyecto": proyecto_nombre,
             "Zona": zona_nombre,
             "Formato": formato_nombre,
             "Tiendas": total,
@@ -150,10 +144,10 @@ if file:
         ).add_to(m)
 
     # =====================
-    # BACKUPS
+    # BACKUPS CORREGIDOS
     # =====================
-    total_backups = 0
     backups_lista = []
+    total_backups = 0
 
     for nombre, data in grupos:
 
@@ -170,24 +164,24 @@ if file:
 
         centros = kmeans.cluster_centers_
 
-        if isinstance(nombre, tuple):
-            zona_nombre, formato_nombre = nombre
+        if usar_formato:
+            proyecto_nombre, zona_nombre, formato_nombre = nombre
         else:
-            zona_nombre = nombre
+            proyecto_nombre, zona_nombre = nombre
             formato_nombre = "Todos"
 
         for i, (lat, lon) in enumerate(centros):
 
-            # Guardar para Excel
             backups_lista.append({
+                "Proyecto": proyecto_nombre,
                 "Zona": zona_nombre,
                 "Formato": formato_nombre,
                 "Backup_ID": i + 1,
                 "Latitud": lat,
-                "Longitud": lon
+                "Longitud": lon,
+                "Fecha_Corte": fecha_corte
             })
 
-            # Mapa
             folium.Marker(
                 [lat, lon],
                 icon=folium.DivIcon(
@@ -195,9 +189,9 @@ if file:
                 ),
                 popup=f"""
                 <b>BACKUP</b><br>
+                Proyecto: {proyecto_nombre}<br>
                 Zona: {zona_nombre}<br>
-                Formato: {formato_nombre}<br>
-                Tiendas cubiertas: ~{tiendas_por_backup}
+                Formato: {formato_nombre}
                 """
             ).add_to(m)
 
@@ -211,17 +205,12 @@ if file:
 
             total_backups += 1
 
-    # =====================
-    # MAPA FINAL
-    # =====================
     st_folium(m, width=1400, height=700)
 
-    st.success(
-        f"Tiendas: {len(df_f)} | Backups generados: {total_backups}"
-    )
+    st.success(f"Tiendas: {len(df_f)} | Backups generados: {total_backups}")
 
     # =====================
-    # EXPORTAR A EXCEL
+    # EXPORTAR EXCEL
     # =====================
     df_backups = pd.DataFrame(backups_lista)
 
@@ -236,8 +225,8 @@ if file:
     excel_file = generar_excel()
 
     st.download_button(
-        label="📥 Descargar resultados en Excel",
+        label="📥 Descargar Excel",
         data=excel_file,
-        file_name="Planeacion_Backups.xlsx",
+        file_name=f"Planeacion_Backups_{fecha_corte}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
